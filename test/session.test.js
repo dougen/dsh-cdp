@@ -187,6 +187,91 @@ class FakeWebSocket {
   }
 }
 
+test('a connected session drops itself after the idle timeout', async () => {
+  const sockets = []
+  class StubWebSocket extends FakeWebSocket {
+    constructor() {
+      super(sockets)
+    }
+  }
+
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-cdp-idle-'))
+  const server = createServer((req, res) => {
+    res.statusCode = 404
+    res.end('not found')
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  await writeFile(join(dir, 'DevToolsActivePort'), `${port}\n/devtools/browser/fake\n`)
+
+  const previousWebSocket = globalThis.WebSocket
+  globalThis.WebSocket = StubWebSocket
+  const s = new BrowserSession({}, { dataDir: dir, ports: [], autoConnect: false, idleDisconnectMs: 120 })
+
+  try {
+    const connecting = s.connect()
+    await until(() => sockets.length === 1)
+    sockets[0].open()
+    await connecting
+    assert.equal(s.state, 'connected')
+
+    // No command follows: the idle timer must end the connection on its own.
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    assert.equal(s.state, 'disconnected')
+    assert.equal(s.snapshot().endpoint, null)
+  } finally {
+    await s.dispose().catch(() => {})
+    globalThis.WebSocket = previousWebSocket
+    server.closeAllConnections?.()
+    await new Promise((resolve) => server.close(resolve))
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('an explicit disconnect does not reattach on the socket close event', async () => {
+  const sockets = []
+  class StubWebSocket extends FakeWebSocket {
+    constructor() {
+      super(sockets)
+    }
+  }
+
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-cdp-stop-'))
+  const server = createServer((req, res) => {
+    res.statusCode = 404
+    res.end('not found')
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  await writeFile(join(dir, 'DevToolsActivePort'), `${port}\n/devtools/browser/fake\n`)
+
+  const previousWebSocket = globalThis.WebSocket
+  globalThis.WebSocket = StubWebSocket
+  const s = new BrowserSession({}, { dataDir: dir, ports: [], autoConnect: false })
+
+  try {
+    const connecting = s.connect()
+    await until(() => sockets.length === 1)
+    sockets[0].open()
+    await connecting
+    assert.equal(s.state, 'connected')
+
+    await s.disconnect()
+    assert.equal(s.state, 'disconnected')
+    // This is the browser's asynchronous close event. A single explicit
+    // disconnect must never turn it into a new CDP attach and approval prompt.
+    sockets[0].close()
+    assert.equal(sockets.length, 1)
+    assert.equal(s.state, 'disconnected')
+  } finally {
+    await s.dispose().catch(() => {})
+    globalThis.WebSocket = previousWebSocket
+    server.closeAllConnections?.()
+    await new Promise((resolve) => server.close(resolve))
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('a dropped connection is not re-established until a command asks for it', async () => {
   const sockets = []
   class StubWebSocket extends FakeWebSocket {
