@@ -2,6 +2,8 @@
 // command reported success while doing something other than what it said.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import {
@@ -415,6 +417,82 @@ test('upload is disabled when no root is configured', async () => {
   const { resolveUploadPath } = __test
   const session = { config: { uploadRoots: [] } }
   assert.throws(() => resolveUploadPath(session, outsideFile), /upload is disabled/)
+})
+
+test('upload rejects symlinks that point outside the configured root', async () => {
+  const { __test } = await import('../lib/index.js')
+  const { resolveUploadPath } = __test
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-cdp-upload-'))
+  try {
+    const root = join(dir, 'root')
+    const outside = join(dir, 'outside')
+    await mkdir(root)
+    await mkdir(outside)
+    const secret = join(outside, 'secret.txt')
+    await writeFile(secret, 'secret')
+    const inside = join(root, 'ok.txt')
+    await writeFile(inside, 'ok')
+    await symlink(secret, join(root, 'leak-file'))
+    await symlink(outside, join(root, 'leak-dir'))
+
+    const session = { config: { uploadRoots: [root] } }
+    // A real file inside the root resolves to its physical path.
+    assert.equal(resolveUploadPath(session, inside), await realpath(inside))
+    // A file symlink inside the root pointing outside is refused.
+    assert.throws(
+      () => resolveUploadPath(session, join(root, 'leak-file')),
+      /outside every allowed upload root/,
+    )
+    // A directory symlink pointing outside is refused, with or without an
+    // existing target file below it.
+    assert.throws(
+      () => resolveUploadPath(session, join(root, 'leak-dir', 'secret.txt')),
+      /outside every allowed upload root/,
+    )
+    assert.throws(
+      () => resolveUploadPath(session, join(root, 'leak-dir', 'missing.txt')),
+      /outside every allowed upload root/,
+    )
+
+    // The root itself may be a symlink (as /tmp is on macOS): paths through it
+    // resolve to the same physical tree and stay allowed.
+    const linkedRoot = join(dir, 'root-link')
+    await symlink(root, linkedRoot)
+    const linkedSession = { config: { uploadRoots: [linkedRoot] } }
+    assert.equal(resolveUploadPath(linkedSession, join(linkedRoot, 'ok.txt')), await realpath(inside))
+
+    // A symlink loop must fail closed rather than falling back to the lexical path.
+    const loopA = join(root, 'loop-a')
+    const loopB = join(root, 'loop-b')
+    await symlink(loopB, loopA)
+    await symlink(loopA, loopB)
+    assert.throws(
+      () => resolveUploadPath(session, loopA),
+      /cannot resolve path/,
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('resolveShotDir rejects a symlinked subdirectory escaping the shot dir', async () => {
+  const { __test } = await import('../lib/index.js')
+  const { resolveShotDir } = __test
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-cdp-shot-'))
+  try {
+    const base = join(dir, 'shots')
+    const outside = join(dir, 'outside')
+    await mkdir(base)
+    await mkdir(outside)
+    await symlink(outside, join(base, 'escape'))
+
+    const s = { shotDir: base }
+    assert.equal(resolveShotDir(s, 'ok/sub'), join(base, 'ok', 'sub'))
+    assert.throws(() => resolveShotDir(s, 'escape'), /escapes the screenshot dir/)
+    assert.throws(() => resolveShotDir(s, 'escape/sub'), /escapes the screenshot dir/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
 // --- dialogs: a pending one blocks the page until it is answered -----------
