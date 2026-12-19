@@ -8,6 +8,7 @@ import {
   CdpConnection,
   CdpError,
   PageSessions,
+  __test as cdpTest,
   decodePng,
   pressKey,
   samplePixel,
@@ -205,6 +206,54 @@ test('the key-up does not carry text, so the character is not inserted twice', a
   await typeText(connection, 'S1', 'x')
   const up = socket.sent.find((m) => m.method === 'Input.dispatchKeyEvent' && m.params.type === 'keyUp')
   assert.equal(up.params.text, undefined)
+})
+
+test('typeText marks uppercase as shifted and sends zero key code for punctuation', async () => {
+  const { socket, connection } = await connected()
+  await typeText(connection, 'S1', 'aA.')
+  const events = socket.sent.filter((m) => m.method === 'Input.dispatchKeyEvent')
+  assert.equal(events.length, 6)
+  const byKeyAndType = (key, type) => events.find((m) => m.params.key === key && m.params.type === type)
+
+  const aDown = byKeyAndType('a', 'keyDown')
+  assert.equal(aDown.params.key, 'a')
+  assert.equal(aDown.params.unmodifiedText, 'a')
+  assert.equal(aDown.params.code, 'KeyA')
+  assert.equal(aDown.params.windowsVirtualKeyCode, 65)
+  assert.equal(aDown.params.modifiers, undefined, 'lowercase does not hold Shift')
+
+  const upperDown = byKeyAndType('A', 'keyDown')
+  assert.equal(upperDown.params.key, 'A')
+  assert.equal(upperDown.params.text, 'A')
+  assert.equal(upperDown.params.unmodifiedText, 'a')
+  assert.equal(upperDown.params.code, 'KeyA')
+  assert.equal(upperDown.params.windowsVirtualKeyCode, 65)
+  assert.equal(upperDown.params.modifiers, 8)
+
+  const upperUp = byKeyAndType('A', 'keyUp')
+  assert.equal(upperUp.params.modifiers, 8, 'the key-up keeps the Shift modifier')
+
+  const dotDown = byKeyAndType('.', 'keyDown')
+  assert.equal(dotDown.params.key, '.')
+  assert.equal(dotDown.params.text, '.')
+  assert.equal(dotDown.params.windowsVirtualKeyCode, 0)
+})
+
+test('punctuation keys do not collide with Windows virtual-key codes', async () => {
+  const { describeKey } = cdpTest
+  assert.deepEqual(describeKey('.'), { code: '', keyCode: 0, key: '.', text: '.' })
+  assert.deepEqual(describeKey('/'), { code: '', keyCode: 0, key: '/', text: '/' })
+
+  for (const spec of ['.', 'Ctrl+.']) {
+    const { socket, connection } = await connected()
+    await pressKey(connection, 'S1', spec)
+    const events = socket.sent.filter((m) => m.method === 'Input.dispatchKeyEvent')
+    assert.ok(events.length > 0)
+    for (const event of events) {
+      assert.equal(event.params.key, '.')
+      assert.equal(event.params.windowsVirtualKeyCode, 0)
+    }
+  }
 })
 
 test('pressing Space reports the space key, so a checkbox toggles', async () => {
