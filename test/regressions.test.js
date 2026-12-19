@@ -282,6 +282,43 @@ test('a ref number is never reissued, so a stale ref cannot point elsewhere', as
   assert.equal(second[0].ref, 'e2')
 })
 
+test('REF_LIMIT caps one snapshot rather than the session ref counter', async () => {
+  const socket = new FakeSocket()
+  socket.responder = (message) => (message.method === 'Target.attachToTarget' ? { sessionId: 'S1' } : {})
+  const connection = new CdpConnection('ws://x/devtools/browser/refs', { callTimeoutMs: 1000, socketFactory: () => socket })
+  const pending = connection.open({ timeoutMs: 500 })
+  socket.open()
+  await pending
+  const pages = new PageSessions(connection, { dialogPolicy: 'ignore' })
+  const session = await pages.acquire('T1')
+
+  const issued = []
+  for (let snapshot = 0; snapshot < 9; snapshot += 1) {
+    const batch = Array.from({ length: 100 }, (_, index) => ({
+      role: 'button',
+      name: `n${snapshot}-${index}`,
+      backendDOMNodeId: snapshot * 100 + index + 1,
+    }))
+    const result = session.setRefs(batch)
+    assert.equal(result.every((node) => typeof node.ref === 'string'), true)
+    issued.push(...result.map((node) => node.ref))
+  }
+  assert.equal(issued.length, 900, 'more than REF_LIMIT refs across the session lifecycle')
+  assert.equal(new Set(issued).size, 900, 'no ref number is ever reused')
+
+  const huge = Array.from({ length: 801 }, (_, index) => ({
+    role: 'button',
+    name: `large-${index}`,
+    backendDOMNodeId: 10_000 + index,
+  }))
+  const capped = session.setRefs(huge)
+  assert.equal(capped.length, 801)
+  assert.equal(capped.slice(0, 800).every((node) => typeof node.ref === 'string'), true)
+  assert.equal(capped[800].ref, null, 'the single snapshot is truncated at REF_LIMIT')
+  const allIssued = new Set([...issued, ...capped.slice(0, 800).map((node) => node.ref)])
+  assert.equal(allIssued.size, 1700, 'refs remain unique across the session')
+})
+
 // --- concurrent acquires share one attach ---------------------------------
 
 test('two concurrent acquires for one target attach only once', async () => {
