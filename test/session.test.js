@@ -6,7 +6,7 @@ import { createServer } from 'node:http'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, parse, resolve, sep } from 'node:path'
-import { BrowserSession, __test } from '../lib/index.js'
+import { BrowserSession, Defaults, __test } from '../lib/index.js'
 import { CdpError, FailureKind } from '../lib/cdp.js'
 
 const { approvalWatchStep, checkWriteTab, clipText, isLocalHost, resolveShotDir } = __test
@@ -14,6 +14,10 @@ const { approvalWatchStep, checkWriteTab, clipText, isLocalHost, resolveShotDir 
 function session(config = {}) {
   return new BrowserSession({}, config)
 }
+
+test('the idle disconnect default is 30 minutes', () => {
+  assert.equal(Defaults.idleDisconnectMs, 30 * 60_000)
+})
 
 test('owned-tab registry tracks open and close', () => {
   const s = session()

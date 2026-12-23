@@ -3,9 +3,11 @@
 Drive a Chromium-family browser already running on this machine. The plugin
 attaches to whichever one has remote debugging enabled; it never launches one,
 and it holds a single long-lived connection so the browser asks for approval
-once. It also never connects on its own: attaching happens only for a command
-that needs the browser (or when the user clicks Connect in the panel), so merely
-opening the browser raises no prompt.
+once. With the default `autoConnect: false` it never connects on its own:
+attaching happens only for a command that needs the browser (or when the user
+clicks Connect in the panel), so merely opening the browser raises no prompt.
+`autoConnect: true` opts into connecting at plugin startup and reconnecting
+after a drop.
 
 ## Calling convention
 
@@ -58,12 +60,13 @@ failed".
 
 Connecting is lazy: the first command that needs the browser attaches, so
 `status` reporting `idle` is normal and means no prompt has been raised yet.
-Nothing attaches on its own — not at plugin load, and not after the browser
-restarts — so a browser that was merely reopened carries no permission request.
-The next command opens the connection and the browser asks for approval once
-for it. `status` and `browsers` read only local state and answer without joining
-the command queue; every other command is serialised, so a long `wait` holds the
-next one.
+With the default `autoConnect: false` nothing attaches on its own — not at
+plugin load, and not after the browser restarts — so a browser that was merely
+reopened carries no permission request. The next command opens the connection
+and the browser asks for approval once for it. (`autoConnect: true` changes
+this: the plugin connects at startup and reconnects after a drop.) `status` and
+`browsers` read only local state and answer without joining the command queue;
+every other command is serialised, so a long `wait` holds the next one.
 
 ## Which tabs you may touch
 
@@ -90,11 +93,11 @@ active use. The plugin enforces the boundary rather than trusting prose.
   tab is authenticated too, because the login state belongs to the browser, and
   `open` raises it. Read the `url` from `tabs`; do not drive the original tab.
 - **Close what you opened, in the turn that opened it.** A tab left behind is a
-  visible change to the user's browser. After `reconnect` or `stop` your
-  earlier tabs are no longer owned, so `close` will refuse them — tell the user
-  which URL was left open. Ownership survives a dropped socket, because the
-  plugin does not re-attach by itself: the next command reconnects and keeps the
-  grant, but the old tab may be gone, so re-check `tabs` before reusing its id.
+  visible change to the user's browser. Any disconnect clears the ownership
+  grant: `reconnect`, `stop`, the idle timeout (30 minutes by default), and an
+  unexpected dropped socket all make earlier tabs unowned, so `close` will
+  refuse them — tell the user which URL was left open. After a reconnect,
+  re-check `tabs` and open the page again before acting on it.
 - `eval` and `wait`'s `expression` have no read/write distinction, so the guard
   cannot apply to them. Keep them side-effect free on tabs you did not open.
 
@@ -294,6 +297,42 @@ sandbox, so the boundary is set by the host rather than per request.
 
 Each file must exist and be a regular file; the error names the path it could
 not read, and UNC or device paths are refused.
+
+## Configuration
+
+The plugin runs inside the host, so its options are set by the host profile,
+not by a request argument. Edit
+`$DSH_HOME/profiles/<profile>/cordis.patch.yml` (default `$DSH_HOME` is
+`~/.dsh`) under the `dsh-cdp` row, then restart or let the host reload the
+profile:
+
+```yaml
+- id: dsh-cdp
+  name: '@dougen/dsh-cdp'
+  config:
+    uploadRoots:
+      - C:\Users\me\Pictures
+    idleDisconnectMs: 1800000
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `dataDir` | unset | Pin one Chromium profile instead of scanning the catalog. |
+| `ports` | `[9222]` | Extra HTTP debug ports to probe when no port file exists. |
+| `extraDirs` | `[]` | Extra profile directories considered by discovery. |
+| `browser` | unset | Preferred browser id from the catalog. |
+| `autoConnect` | `false` | Connect at startup and reconnect after a drop. |
+| `heartbeatMs` | `20000` | Heartbeat/keep-alive period. |
+| `activityHoldMs` | `5000` | How long the activity indicator stays lit; `0` disables. |
+| `idleDisconnectMs` | `1800000` (30 min) | Idle disconnect period; `0` disables the timer. |
+| `routePath` | `/api/dsh-cdp` | Loopback HTTP command route path. |
+| `maxOutputBytes` | `24000` | Maximum serialized bytes of one response. |
+| `shotDir` | unset (OS temp `dsh-cdp-shots`) | Root directory screenshots are written under. |
+| `strictTabs` | `true` | Mutating commands must target a tab this session opened; `false` restores first-page fallback. |
+| `uploadRoots` | `[]` | Absolute directories `upload` may read; empty disables upload. |
+| `audit` | `true` | Append one JSONL line per browser command. |
+| `auditDir` | unset (OS temp `dsh-cdp-audit`) | Audit log directory. |
+| `dialogPolicy` | `dismiss` | `dismiss`, `accept`, or `ignore` for dialogs on owned tabs; other tabs are never answered. |
 
 ## Logins, CAPTCHAs, and other human-only steps
 

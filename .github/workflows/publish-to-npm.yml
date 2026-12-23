@@ -46,6 +46,9 @@ jobs:
             exit 1
           fi
 
+      - name: Run tests before publishing
+        run: npm test
+
       # Provenance is attached automatically in trusted-publishing mode: the
       # attestation binds this tarball to this workflow run and commit.
       - run: npm publish

@@ -63,10 +63,10 @@ dsh plugin --profile web remove @dougen/dsh-cdp
 | 图标是灰色 / 面板显示「未连接」 | 尚未连接浏览器。点面板按钮或执行任意浏览器命令即可连接，浏览器会询问一次授权。若没有检测到调试端点，在浏览器中打开 `chrome://inspect` 允许远程调试。 |
 | 面板显示「等待授权」 | 切到浏览器窗口点 **Allow**。若没看到弹窗，检查浏览器是否被最小化或被其他窗口遮挡。 |
 | 命令返回 `awaiting-approval` | 同上。让用户点授权后再重试一次，不要循环重试。 |
-| 浏览器重启后图标变灰 | 正常，插件不会自行连接。下一次浏览器命令（或面板里的「连接浏览器」）会建立新连接，浏览器会再询问一次授权。 |
+| 浏览器重启后图标变灰 | 默认 `autoConnect: false` 下正常，插件不会自行连接。下一次浏览器命令（或面板里的「连接浏览器」）会建立新连接，浏览器会再询问一次授权；设为 `autoConnect: true` 后会在插件启动时连接并在断开后自动重连。 |
 | 图标变成蓝色 | agent 正在操作你的浏览器。命令结束后还会保持约 5 秒，然后回到连接状态的颜色。 |
 | 无法用 `--remote-debugging-port` 连默认配置目录 | Chrome/Edge 136+ 的官方安全限制（防止恶意程序借调试端口读取 cookie），用上面方式 A。 |
-| `browsers` 只列出部分浏览器 | 只会列出真实安装了且有配置目录的；可用 `cordis.patch.yml` 固定某个浏览器。 |
+| `browsers` 列出了没有安装的浏览器 | 列表是当前平台的内置目录加上 `extraDirs`，不会按是否安装过滤。每行会报告调试端口是否在监听；可用插件配置的 `browser` 固定需要的浏览器。 |
 
 插件标题、插件说明、面板文案和本 README 跟随 Web GUI 的语言设置：中文界面显示中文，其他语言显示英文。
 
@@ -84,14 +84,47 @@ DSH 宿主进程
 
 宿主进程内保持**唯一一条** CDP 连接，把浏览器操作挂在本机回环路由上。agent 用它已经有的 shell 工具（`Invoke-RestMethod`、`curl`）调用，所以新增的模型可见工具 schema 是 **0 个**；用法由随插件注册的 `browser-cdp` skill 说明，只在需要时加载。
 
-因为连接是常驻的、并且带心跳保活，Chromium 的远程调试授权在每个浏览器会话里只发生一次——即建立连接的那一次。连接是按需建立的：插件从不主动连接，所以只是打开浏览器不会弹窗；下一次浏览器命令（或面板里的「连接浏览器」按钮）才会建立连接并请求授权。
+因为连接是常驻的、并且带心跳保活，Chromium 的远程调试授权在每个浏览器会话里只发生一次——即建立连接的那一次。默认 `autoConnect: false` 时连接是按需建立的：插件不会主动连接，所以只是打开浏览器不会弹窗；下一次浏览器命令（或面板里的「连接浏览器」按钮）才会建立连接并请求授权。将 `autoConnect` 设为 `true` 后，插件会在启动时连接并在断开后自动重连。
 
 两个实现细节：
 
 - **浏览器发现走两路。** 默认读浏览器配置目录下的 `DevToolsActivePort` 文件（浏览器自选端口时写它）；若浏览器是用显式非零 `--remote-debugging-port` 启动的，则用该端口——此时浏览器**故意不写**那个文件。判定始终以「TCP 可连 + WebSocket 握手成功」为准。
-- **「等待授权」是独立状态，不是「连不上」。** 浏览器等待授权时，socket 既不 `open` 也不 `error`，只是沉默。插件给握手设了期限，把这段沉默归类成该状态。被挂起的 socket 会**保留并复用**：你点 Allow 后直接接管，不会另开连接（那会弹出第二个授权框）。这个状态也不是死路：socket 若报错、或沉默到远超任何真实弹窗的时长（90 秒），插件会丢弃它——之后不会有任何自动重连，直到下一次浏览器命令（或面板的「连接浏览器」）主动建立连接。Chromium 的授权是按连接的，插件自作主张重连就会让弹窗在每次打开浏览器时冒出来。
+- **「等待授权」是独立状态，不是「连不上」。** 浏览器等待授权时，socket 既不 `open` 也不 `error`，只是沉默。插件给握手设了期限，把这段沉默归类成该状态。被挂起的 socket 会**保留并复用**：你点 Allow 后直接接管，不会另开连接（那会弹出第二个授权框）。这个状态也不是死路：socket 若报错、或沉默到远超任何真实弹窗的时长（90 秒），插件会丢弃它——在默认 `autoConnect: false` 下，之后不会有任何自动重连，直到下一次浏览器命令（或面板的「连接浏览器」）主动建立连接。Chromium 的授权是按连接的，插件自作主张重连就会让弹窗在每次打开浏览器时冒出来。
 
-`browser-cdp` skill 用机制而非约定来保证 agent 不碰你的标签页：读命令可以检查任何页面，而所有会改变页面显示的命令——导航、点击、输入、悬停、滚动、上传、视口/媒体覆盖、关闭标签、应答弹窗——只接受插件自己新开的标签。每条真正触达浏览器的命令都会追加到本地审计日志。
+`browser-cdp` skill 对已枚举的写命令采用机制保证而非仅靠约定：读命令可以检查任何页面，而导航、点击、输入、悬停、滚动、上传、视口/媒体覆盖、关闭标签、应答弹窗只接受插件自己新开的标签。`eval`、`wait` 的 `expression` 和 `assert` 的 JS 检查可以在任意标签执行任意脚本，不受标签所有权限制——skill 会要求 agent 在非自有标签上保持这些调用无副作用。每条触达浏览器的命令都会追加到本地审计日志。
+
+## 四、配置
+
+在 `$DSH_HOME/profiles/<profile>/cordis.patch.yml`（默认 `$DSH_HOME` 为 `~/.dsh`）的 `dsh-cdp` 行下面修改插件配置，重启或等待宿主重载 profile 后生效。例如：
+
+```yaml
+- id: dsh-cdp
+  name: '@dougen/dsh-cdp'
+  config:
+    uploadRoots:
+      - C:\Users\me\Pictures
+    idleDisconnectMs: 1800000
+    autoConnect: false
+```
+
+| 配置项 | 类型 | 默认值 | 含义 |
+|---|---|---|---|
+| `dataDir` | string \| undefined | `undefined` | 固定一个 Chromium 配置目录，不扫描目录表。 |
+| `ports` | number[] | `[9222]` | 没找到端口文件时额外探测的 HTTP 调试端口。 |
+| `extraDirs` | string[] | `[]` | 浏览器发现额外扫描的配置目录。 |
+| `browser` | string \| undefined | `undefined` | 优先使用的浏览器 id（如 `chrome`、`edge`、`brave`）。 |
+| `autoConnect` | boolean | `false` | 启动时连接，断开后自动重连。 |
+| `heartbeatMs` | number | `20000` | 心跳/保活周期。 |
+| `activityHoldMs` | number | `5000` | 命令结束后活动指示保持时长；`0` 关闭指示。 |
+| `idleDisconnectMs` | number | `1800000`（30 分钟） | 空闲多久自动断开；`0` 关闭定时器。 |
+| `routePath` | string | `/api/dsh-cdp` | 本机回环 HTTP 命令路由路径。 |
+| `maxOutputBytes` | number | `24000` | 每条命令序列化响应的最大字节数。 |
+| `shotDir` | string \| undefined | 系统临时目录下 `dsh-cdp-shots` | 截图输出目录的根。 |
+| `strictTabs` | boolean | `true` | 写命令必须作用于当前会话打开的标签；设为 `false` 恢复首个页面回退。 |
+| `uploadRoots` | string[] | `[]` | `upload` 可读取的绝对目录；为空则禁用上传。 |
+| `audit` | boolean | `true` | 每条浏览器命令追加一行 JSONL 审计记录。 |
+| `auditDir` | string \| undefined | 系统临时目录下 `dsh-cdp-audit` | 审计日志目录。 |
+| `dialogPolicy` | `'dismiss' \| 'accept' \| 'ignore'` | `'dismiss'` | 自有标签上自动应答弹窗的策略；非自有标签只记录、不应答。 |
 
 ## License
 
